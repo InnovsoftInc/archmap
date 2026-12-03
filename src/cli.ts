@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // archmap: an architecture map kept as markdown files in the project's repo.
 
-import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
 import { runAgent } from "./agent.ts";
@@ -111,12 +111,15 @@ const main = async (argv: string[]): Promise<void> => {
       help: { type: "boolean", short: "h" },
     },
   });
-  const [cmd] = positionals;
-  if (!cmd || values.help) return void console.log(HELP);
-
   const cwd = process.cwd();
   const dirArg = values.dir ?? "architecture";
   const dir = resolve(cwd, dirArg);
+  // With no command, a project that has a map opens it: its `archmap` script
+  // is the bare command, so `pnpm archmap` shows the map.
+  const cmd =
+    positionals[0] ??
+    (existsSync(join(dir, "archmap.config.json")) ? "dev" : undefined);
+  if (!cmd || values.help) return void console.log(HELP);
   const task = values.task as Task | undefined;
   if (task && !TASKS.includes(task))
     throw new Error(`--task must be one of ${TASKS.join(", ")}, not "${task}"`);

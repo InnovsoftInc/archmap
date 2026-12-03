@@ -5,6 +5,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { PACKAGE_ROOT, VERSION } from "./home.ts";
 import type { MapConfig, Result } from "./map/types.ts";
 import { defaultBase } from "./git.ts";
+import { scriptCommands } from "./project.ts";
 import { ciCommand, cliCommand } from "./version.ts";
 
 const START = "<!-- archmap:start -->";
@@ -63,33 +64,22 @@ const packageName = (root: string): string | undefined => {
   }
 };
 
-// How the project's package manager runs a package.json script.
-export const runScript = (
-  root: string,
-  pkg: Record<string, unknown>,
-): string => {
-  const pm = typeof pkg.packageManager === "string" ? pkg.packageManager : "";
-  const has = (file: string) => existsSync(join(root, file));
-  if (pm.startsWith("pnpm@") || has("pnpm-lock.yaml")) return "pnpm";
-  if (pm.startsWith("yarn@") || has("yarn.lock")) return "yarn";
-  if (pm.startsWith("bun@") || has("bun.lock") || has("bun.lockb"))
-    return "bun run";
-  return "npm run";
-};
-
 /**
- * Adds an `archmap` script that starts the viewer to the root package.json, so
- * people and agents start the map the way they start everything else. A script
- * of that name that doesn't run archmap is someone's own and is kept. Returns
- * the command that starts the viewer, and a line saying what was done.
+ * Adds an `archmap` script to the root package.json holding the full archmap
+ * command, so people and agents run archmap the way they run everything else:
+ * `pnpm archmap` opens the map, `pnpm archmap check` checks it. A script of
+ * that name that doesn't run archmap is someone's own and is kept. Returns the
+ * command that opens the map, what to put other commands after, and a line
+ * saying what was done.
  */
 const addStartScript = (
   root: string,
   cli: string,
-): { start: string; line?: string } => {
+): { start: string; prefix: string; line?: string } => {
   const dev = `${cli} dev`;
+  const direct = { start: dev, prefix: cli };
   const file = join(root, "package.json");
-  if (!existsSync(file)) return { start: dev };
+  if (!existsSync(file)) return direct;
   const text = readFileSync(file, "utf8");
   let pkg: Record<string, unknown>;
   try {
@@ -99,22 +89,22 @@ const addStartScript = (
     pkg = parsed as Record<string, unknown>;
   } catch {
     return {
-      start: dev,
+      ...direct,
       line: "package.json isn't valid JSON, so no archmap script was added.",
     };
   }
   const scripts =
     pkg.scripts && typeof pkg.scripts === "object" ? pkg.scripts : {};
   const current: unknown = Reflect.get(scripts, "archmap");
-  const start = `${runScript(root, pkg)} archmap`;
-  if (current === dev)
-    return { start, line: "Kept the archmap script in package.json." };
+  const via = scriptCommands(root, pkg);
+  if (current === cli)
+    return { ...via, line: "Kept the archmap script in package.json." };
   if (typeof current === "string" && !current.includes("archmap"))
     return {
-      start: dev,
+      ...direct,
       line: "Kept your own archmap script in package.json.",
     };
-  pkg.scripts = { ...scripts, archmap: dev };
+  pkg.scripts = { ...scripts, archmap: cli };
   // Keep the file's own indentation and final newline.
   const indent = /^([ \t]+)\S/m.exec(text)?.[1] ?? "  ";
   writeFileSync(
@@ -122,8 +112,8 @@ const addStartScript = (
     `${JSON.stringify(pkg, null, indent)}${text.endsWith("\n") ? "\n" : ""}`,
   );
   return {
-    start,
-    line: `${current === undefined ? "Added" : "Updated"} the archmap script in package.json (\`${start}\` opens the map).`,
+    ...via,
+    line: `${current === undefined ? "Added" : "Updated"} the archmap script in package.json (\`${via.start}\` opens the map).`,
   };
 };
 
@@ -253,7 +243,7 @@ export const init = (
   if (!existsSync(agents)) writeFileSync(agents, "# Agent notes\n");
   const section = template("agents-section.md")
     .replaceAll("__START__", started.start)
-    .replaceAll("__CLI__", cli)
+    .replaceAll("__CLI__", started.prefix)
     .replaceAll("__DIR__", rel)
     .replaceAll("__BASE__", config.base ?? "main")
     .trimEnd();
@@ -274,7 +264,7 @@ export const init = (
     const before = had ? readFileSync(projectReadme, "utf8") : "";
     const about = template("readme-section.md")
       .replaceAll("__START__", started.start)
-      .replaceAll("__CLI__", cli)
+      .replaceAll("__CLI__", started.prefix)
       .replaceAll("__DIR__", rel.split("\\").join("/"))
       .trimEnd();
     const after = withBlock(before, `${START}\n${about}\n${END}`);
@@ -325,7 +315,7 @@ export const init = (
     const skill = join(".claude", "skills", "archmap", "SKILL.md");
     const text = template("claude-skill.md")
       .replaceAll("__START__", started.start)
-      .replaceAll("__CLI__", cli)
+      .replaceAll("__CLI__", started.prefix)
       .replaceAll("__DIR__", rel)
       .replaceAll("__BASE__", config.base ?? "main");
     const path = join(root, skill);
@@ -338,7 +328,7 @@ export const init = (
   }
 
   lines.push(
-    `Next: ask your agent to run \`${cli} brief\` and follow it; on a new map it asks you which branch to describe and how to keep it current. To see the map, run \`${started.start}\`.`,
+    `Next: ask your agent to run \`${started.prefix} brief\` and follow it; on a new map it asks you which branch to describe and how to keep it current. To see the map, run \`${started.start}\`.`,
   );
   return { ok: true, lines };
 };

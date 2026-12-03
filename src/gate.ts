@@ -24,7 +24,7 @@ import { leadsOf, unconfirmedLeads } from "./map/leads.ts";
 import type { Finding, LoadedMap } from "./map/types.ts";
 import { scan, scannerReads } from "./scan/index.ts";
 import { evidencePath, globsMatcher, mapPrefix } from "./util.ts";
-import { cliCommand } from "./version.ts";
+import { projectCommand } from "./project.ts";
 
 export type GateHit = { file: string; why: string };
 
@@ -209,7 +209,7 @@ export const gateProblems = (
       message: [
         "This branch changes the architecture but not the map:",
         ...shown,
-        `Update the map (run ${cliCommand(map.config, dir, root)} brief --base ${base} with your agent) or add "Archmap: none - <reason>" to a commit.`,
+        `Update the map (run ${projectCommand(map.config, dir, root)} brief --base ${base} with your agent) or add "Archmap: none - <reason>" to a commit.`,
       ].join("\n"),
     },
   ];

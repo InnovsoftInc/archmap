@@ -55,7 +55,7 @@ describe("troubles", () => {
     pkg({
       engines: { node: "^24.14.0" },
       packageManager: "pnpm@10.0.0",
-      scripts: { archmap: `${CLI} dev` },
+      scripts: { archmap: CLI },
     });
     const [t, ...rest] = found("26.13.0", { MISE_SHELL: "zsh" });
     expect(rest).toEqual([]);

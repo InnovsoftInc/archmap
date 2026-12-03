@@ -57,6 +57,10 @@ A file whose default lane isn't in the list goes to the first lane on the same s
 
 `check` also keeps the documentation honest. It warns, once per file, about endpoints that have no `does` or leave a path parameter out of `params`. With `--base`, an endpoint the branch adds to an existing map must have both, or the check fails; and an entry whose cited code changed on the branch while the entry stayed word for word the same is warned about as possibly out of date (for `file#Symbol` evidence, only when a function that mentions the symbol changed). Correcting the entry clears the warning.
 
+### One place for where archmap comes from
+
+In a project with a `package.json`, `init` writes an `archmap` script holding the full command, and everything else archmap writes for people (the `AGENTS.md` and README sections, the Claude skill, the hints it prints) goes through that script: `pnpm archmap` opens the map, `pnpm archmap check` checks it, `pnpm archmap brief` prints the task (`npm run archmap -- check` with npm). So the address archmap is fetched from is on one line of the project. The CI workflow and an agent archmap runs itself keep the full command, since they may have no package manager set up. A project without a `package.json` gets the full command everywhere.
+
 ### Staying up to date
 
 `brief`, `dev`, `check` and `doctor` look for a newer archmap release (once a day, never in CI, and not with `--offline` or `ARCHMAP_NO_UPDATE_CHECK=1`). A map with `"upgrade": "auto"` in `archmap.config.json`, which `init` writes for new maps, upgrades itself when `brief` or `dev` runs and then carries on at the new version; any other map prints the command to run. Either way the upgrade changes files (`archmap.config.json`, `package.json`, `README.md`, `AGENTS.md`) that need committing: CI runs the version the repository pins, so it moves when that commit merges. A map that sets its own `cli` isn't upgraded.

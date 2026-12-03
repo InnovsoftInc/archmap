@@ -19,7 +19,7 @@ import { unconfirmedLeads } from "./map/leads.ts";
 import type { Lead } from "./map/leads.ts";
 import { scan } from "./scan/index.ts";
 import type { Doc, Finding, LoadedMap, Result } from "./map/types.ts";
-import { cliCommand } from "./version.ts";
+import { projectCommand } from "./project.ts";
 
 export type CheckResult = {
   errors: Finding[];
@@ -106,7 +106,7 @@ export const runCheck = (
   if (!map.docs.length && existsSync(join(dir, "saves")))
     errors.push({
       file: "",
-      message: `This map uses the old save ledger. Run "${cliCommand(map.config, dir, root)} migrate" first.`,
+      message: `This map uses the old save ledger. Run "${projectCommand(map.config, dir, root)} migrate" first.`,
     });
   if (
     !map.config.name &&

@@ -21,6 +21,7 @@ command once, then use it everywhere below as `ARCHMAP`:
 
 | The repo has | `ARCHMAP` is |
 |---|---|
+| a root `package.json` with an `archmap` script | that script: `pnpm archmap`, `yarn archmap`, `bun run archmap`, or `npm run archmap --` (npm needs the `--` before a command). If the package manager refuses to run scripts, use the script's own command text instead |
 | `architecture/archmap.config.json` with `"cli"` | that `cli` value |
 | the config with `"archmap": "X.Y.Z"` | `npx -y github:InnovsoftInc/archmap#vX.Y.Z` |
 | no config yet | the latest release: `git ls-remote --tags --refs https://github.com/InnovsoftInc/archmap.git 'v*'`, take the highest `vX.Y.Z`, then `npx -y github:InnovsoftInc/archmap#vX.Y.Z` |

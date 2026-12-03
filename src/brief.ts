@@ -15,6 +15,7 @@ import { evidenceOf } from "./map/evidence.ts";
 import type { Doc, MapConfig } from "./map/types.ts";
 import { troubleLines, troubles } from "./doctor.ts";
 import { defaultName } from "./init.ts";
+import { projectCommand } from "./project.ts";
 import { cliCommand } from "./version.ts";
 import { strings } from "./util.ts";
 
@@ -126,7 +127,12 @@ export const brief = (
   // With --base the results include the map gate, so the agent sees why CI fails.
   const check = runCheck(root, dir, { base: opts.base });
   const task = pickTask(check.map.docs, opts);
-  const cli = cliCommand(check.map.config, dir, root);
+  // An agent archmap runs itself (in CI) may have no package manager set up,
+  // so it gets the full command; a person's agent goes through the project's
+  // own script.
+  const cli = opts.forAgent
+    ? cliCommand(check.map.config, dir, root)
+    : projectCommand(check.map.config, dir, root);
   const folder = dir.startsWith(root)
     ? dir.slice(root.length).replace(/^[\\/]+/, "") || "."
     : dir;

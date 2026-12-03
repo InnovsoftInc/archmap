@@ -15,6 +15,6 @@ The map lives in `__DIR__/` as markdown files that you write and `archmap` check
 3. Run `__CLI__ check` and fix every error until it passes. Warnings list leads to confirm: add them to the map with evidence, or to `ignore` in `__DIR__/archmap.config.json` if they don't belong.
 4. Run `__CLI__ check --base __BASE__`. If it still fails because nothing on the map needs to change, say so and suggest adding `Archmap: none - <reason>` to the commit message.
 
-To show the map, run `__START__` in the background and give the person the address it prints (http://127.0.0.1:4321/ by default); it reloads as you edit map files. If it, or any archmap command, fails because of the setup (the Node version, the package manager, a missing script), run `__CLI__ doctor`: it names each problem and the command that fixes it. Fix what you can and tell the person the rest, with the fix.
+To show the map, run `__START__` in the background and give the person the address it prints (http://127.0.0.1:4321/ by default); it reloads as you edit map files. If it, or any archmap command, fails because of the setup (the Node version, the package manager, a missing script), run `__CLI__ doctor`: it names each problem and the command that fixes it. Fix what you can and tell the person the rest, with the fix. If the package manager itself refuses to run scripts, take the command from the `archmap` script in `package.json` and run it directly with `doctor` after it.
 
 Edit only files in `__DIR__/`. Tell the person what you changed on the map.

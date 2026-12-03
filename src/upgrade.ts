@@ -14,6 +14,7 @@ import {
 import { dirname, join, relative } from "node:path";
 import { HOME_REPO, VERSION } from "./home.ts";
 import type { MapConfig, Result } from "./map/types.ts";
+import { ownScript, projectCommand } from "./project.ts";
 import { defaultCacheFile } from "./registry.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -143,7 +144,11 @@ export const notice = (
   dir: string,
   root: string,
 ): string =>
-  `archmap ${next} is available (this map uses ${pinned(config)}). To move to it: ${upgradeCommand(dir, root)}`;
+  `archmap ${next} is available (this map uses ${pinned(config)}). To move to it: ${
+    ownScript(root, config, dir)
+      ? `${projectCommand(config, dir, root)} upgrade`
+      : upgradeCommand(dir, root)
+  }`;
 
 /**
  * Moves the map to `latest`: sets the pin in archmap.config.json, then runs

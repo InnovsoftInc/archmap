@@ -2,9 +2,9 @@
 // fail, each with the command that fixes it. The brief carries the same list,
 // so an agent that hits one can say how to repair it instead of only that it broke.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { runScript } from "./init.ts";
+import { readPackage, scriptCommands } from "./project.ts";
 import { loadMap } from "./map/load.ts";
 import type { MapConfig, Result } from "./map/types.ts";
 import { cliCommand } from "./version.ts";
@@ -123,19 +123,6 @@ const switchNode = (
   return `your Node version manager (\`mise use node@${major}\`, \`nvm use ${major}\` or \`fnm use ${major}\`)`;
 };
 
-const readPackage = (root: string): Record<string, unknown> | undefined => {
-  try {
-    const pkg: unknown = JSON.parse(
-      readFileSync(join(root, "package.json"), "utf8"),
-    );
-    return pkg && typeof pkg === "object" && !Array.isArray(pkg)
-      ? (pkg as Record<string, unknown>)
-      : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
 const field = (o: unknown, key: string): unknown =>
   o && typeof o === "object" ? Reflect.get(o, key) : undefined;
 
@@ -157,28 +144,28 @@ export const troubles = (
     });
   const pkg = readPackage(root);
   if (!pkg) return out;
-  const run = runScript(root, pkg);
+  const via = scriptCommands(root, pkg);
   const range = field(field(pkg, "engines"), "node");
   if (typeof range === "string" && satisfies(node, range) === false) {
     const major = /\d+/.exec(range)?.[0] ?? "24";
     out.push({
-      problem: `This shell runs Node ${node}, but package.json requires Node ${range}. The package manager may refuse to run any script, so \`${run} archmap\` and hooks that run scripts (lint on save, pre-commit) fail. The map files themselves are not affected.`,
+      problem: `This shell runs Node ${node}, but package.json requires Node ${range}. The package manager may refuse to run any script, so \`${via.start}\` and hooks that run scripts (lint on save, pre-commit) fail. The map files themselves are not affected.`,
       fix: `Switch this shell to a Node that matches with ${switchNode(root, major, env)}, then run the command again. Until then, start the map without the package manager: \`${cli} dev\`.`,
     });
   }
   const script: unknown = field(field(pkg, "scripts"), "archmap");
   if (script === undefined)
     out.push({
-      problem: `package.json has no \`archmap\` script, so \`${run} archmap\` doesn't start the map.`,
+      problem: `package.json has no \`archmap\` script, so \`${via.start}\` doesn't start the map.`,
       fix: `Run \`${cli} init\`: it adds the script and changes nothing else that is already set up.`,
     });
   else if (
     typeof script === "string" &&
     script.includes("archmap") &&
-    script !== `${cli} dev`
+    script !== cli
   )
     out.push({
-      problem: `The \`archmap\` script in package.json runs \`${script}\`, not the archmap this map is set to use (\`${cli} dev\`).`,
+      problem: `The \`archmap\` script in package.json runs \`${script}\`, not the archmap this map is set to use (\`${cli}\`).`,
       fix: `Run \`${cli} init\` to update it.`,
     });
   return out;

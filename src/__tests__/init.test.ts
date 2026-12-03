@@ -48,10 +48,14 @@ describe("init", () => {
     const agents = read("AGENTS.md");
     expect(agents.startsWith("# Agent notes")).toBe(true);
     expect(agents).toContain("<!-- archmap:start -->");
-    expect(agents).toContain(`${CLI} brief --base main`);
+    // People run archmap through the project's own script, so where archmap
+    // comes from is written once, in package.json.
+    expect(agents).toContain("npm run archmap -- brief --base main");
+    expect(agents).not.toContain(HOME_REPO);
+    expect(JSON.parse(read("package.json")).scripts.archmap).toBe(CLI);
     expect(agents).not.toContain("__CLI__");
     expect(r.lines.at(-1)).toBe(
-      `Next: ask your agent to run \`${CLI} brief\` and follow it; on a new map it asks you which branch to describe and how to keep it current. To see the map, run \`npm run archmap\`.`,
+      `Next: ask your agent to run \`npm run archmap -- brief\` and follow it; on a new map it asks you which branch to describe and how to keep it current. To see the map, run \`npm run archmap\`.`,
     );
   });
 
@@ -72,7 +76,7 @@ describe("init", () => {
     const text = read("package.json");
     expect(JSON.parse(text).scripts).toEqual({
       test: "vitest",
-      archmap: `${CLI} dev`,
+      archmap: CLI,
     });
     // The file keeps its tabs and its final newline.
     expect(text).toContain('\n\t"name": "shop"');
@@ -81,6 +85,8 @@ describe("init", () => {
       "Added the archmap script in package.json (`pnpm archmap` opens the map).",
     );
     expect(read("AGENTS.md")).toContain("run `pnpm archmap` in the background");
+    expect(read("AGENTS.md")).toContain("run `pnpm archmap brief --base main`");
+    expect(read("AGENTS.md")).not.toContain(HOME_REPO);
     expect(read(".claude", "skills", "archmap", "SKILL.md")).toContain(
       "run `pnpm archmap` in the background",
     );
@@ -91,7 +97,7 @@ describe("init", () => {
     expect(read("package.json")).toBe(text);
     init(root, { cli: "node tools/archmap.mjs" });
     expect(JSON.parse(read("package.json")).scripts.archmap).toBe(
-      "node tools/archmap.mjs dev",
+      "node tools/archmap.mjs",
     );
   });
 
@@ -105,7 +111,8 @@ describe("init", () => {
     expect(text.startsWith("# Shop\n\nSells things.\n\n<!-- archmap:start -->")).toBe(true);
     expect(text).toContain("[`architecture/`](architecture/README.md)");
     expect(text).toContain("run `npm run archmap` and open http://127.0.0.1:4321/");
-    expect(text).toContain(`run \`${CLI} check\``);
+    expect(text).toContain("run `npm run archmap -- check`");
+    expect(text).not.toContain(HOME_REPO);
     expect(text).not.toMatch(/__[A-Z]+__/);
     expect(init(root, {}).lines).toContain(
       "Kept the archmap section of README.md.",
