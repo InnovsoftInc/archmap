@@ -62,6 +62,11 @@ describe("releases", () => {
     expect(at(1000, { CI: "true" })).toBeNull();
     expect(at(1000, { ARCHMAP_NO_UPDATE_CHECK: "1" })).toBeNull();
     expect(asked).toBe(3);
+    // An explicit `upgrade` still looks, even there.
+    expect(at(1000, { CI: "true", ARCHMAP_NO_UPDATE_CHECK: "1" }, true)).toBe(
+      "0.10.0",
+    );
+    expect(asked).toBe(4);
   });
 
   it("is null, not an error, when the releases can't be reached", () => {

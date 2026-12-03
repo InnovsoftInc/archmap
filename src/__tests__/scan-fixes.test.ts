@@ -30,6 +30,9 @@ const write = (file: string, text: string, root = tmp) => {
   writeFileSync(join(root, file), text);
 };
 const routes = () => routesReader(tmp, walk(tmp)).routes;
+// Every route as "METHOD /path", in a fixed order.
+const found = () =>
+  (routes() ?? []).map((r) => `${r.method} ${r.path}`).sort();
 
 describe("routes: mounts", () => {
   it("mounts a router passed after middleware", () => {
@@ -50,6 +53,288 @@ describe("routes: mounts", () => {
     );
     expect(routes()).toEqual([
       { file: "src/users.ts", method: "GET", path: "/api/users" },
+    ]);
+  });
+
+  it("mounts the router a function returns, through each function in the chain", () => {
+    write(
+      "src/app.ts",
+      [
+        'import express from "express";',
+        'import { createApiRouter } from "./routes/index.js";',
+        "export const createApp = ({ db }) => {",
+        "  const app = express();",
+        "  app.use(",
+        '    "/api/v1",',
+        "    createApiRouter({ db, config: { a: 1 } }),",
+        "  );",
+        "  return app;",
+        "};",
+      ].join("\n"),
+    );
+    write(
+      "src/routes/index.ts",
+      [
+        'import express, { Router } from "express";',
+        'import { createAuthRouter } from "./auth.js";',
+        'import { healthRouter } from "./health.js";',
+        'import { createStaffRouter } from "./staff.js";',
+        "export const createApiRouter = (deps: Deps): Router => {",
+        "  const apiRouter = Router();",
+        '  apiRouter.use("/auth", express.json({ limit: "16kb" }), createAuthRouter(deps));',
+        '  apiRouter.use("/health", healthRouter);',
+        "  apiRouter.use(requireSession(deps));",
+        '  apiRouter.use("/staff", createStaffRouter(deps));',
+        "  return apiRouter;",
+        "};",
+      ].join("\n"),
+    );
+    write(
+      "src/routes/auth.ts",
+      [
+        'import { Router } from "express";',
+        "export const createAuthRouter = (deps: Deps): Router => {",
+        "  const router = Router();",
+        '  router.post("/sign-in", (req, res) => { res.json({}); return; });',
+        "  return router;",
+        "};",
+      ].join("\n"),
+    );
+    write(
+      "src/routes/staff.ts",
+      [
+        'import { Router } from "express";',
+        "export function createStaffRouter(deps) {",
+        "  const router = Router();",
+        '  router.get("/", list);',
+        '  router.post("/:id/invite", invite);',
+        "  return router;",
+        "}",
+      ].join("\n"),
+    );
+    write(
+      "src/routes/health.ts",
+      [
+        'import { Router } from "express";',
+        "export const healthRouter = Router();",
+        'healthRouter.get("/", (_req, res) => res.send("ok"));',
+      ].join("\n"),
+    );
+    expect(found()).toEqual([
+      "GET /api/v1/health",
+      "GET /api/v1/staff",
+      "POST /api/v1/auth/sign-in",
+      "POST /api/v1/staff/:id/invite",
+    ]);
+  });
+
+  it("mounts nothing for a call that builds middleware, and keeps a constant that isn't a function", () => {
+    write(
+      "src/app.ts",
+      [
+        'import express from "express";',
+        'import { rateLimit } from "./limit.js";',
+        'import { usersRouter } from "./users.js";',
+        "const app = express();",
+        'app.use("/users", rateLimit({ max: 3 }), usersRouter);',
+      ].join("\n"),
+    );
+    write(
+      "src/limit.ts",
+      "export const rateLimit = (opts) => {\n  const state = new Map();\n  return (req, res, next) => next();\n};\n",
+    );
+    write(
+      "src/users.ts",
+      [
+        'import { Router } from "express";',
+        "export const usersRouter = Router();",
+        "const size = (list) => list.length;",
+        'usersRouter.get("/", (_req, res) => res.send("ok"));',
+      ].join("\n"),
+    );
+    expect(found()).toEqual(["GET /users"]);
+  });
+
+  it("follows a router kept in a variable, a default-exported function and an inline require", () => {
+    write(
+      "src/app.js",
+      [
+        'const express = require("express");',
+        'const { createUsersRouter } = require("./users");',
+        "const app = express();",
+        "const usersRouter = createUsersRouter({ db });",
+        'app.use("/users", usersRouter);',
+        'app.use("/orders", require("./orders")({ db }));',
+        'app.use("/pets", require("./pets"));',
+        'app.use("/both", [require("./pets"), usersRouter]);',
+      ].join("\n"),
+    );
+    write(
+      "src/users.js",
+      [
+        'const { Router } = require("express");',
+        "function createUsersRouter(deps) {",
+        "  const router = Router();",
+        '  router.get("/:id", show);',
+        "  return router;",
+        "}",
+        "module.exports = { createUsersRouter };",
+      ].join("\n"),
+    );
+    write(
+      "src/orders.js",
+      [
+        'const { Router } = require("express");',
+        "module.exports = function (deps) {",
+        "  const router = Router();",
+        '  router.post("/", create);',
+        "  return router;",
+        "};",
+      ].join("\n"),
+    );
+    write(
+      "src/pets.js",
+      [
+        'const express = require("express");',
+        "const router = express.Router();",
+        'router.get("/", list);',
+        "module.exports = router;",
+      ].join("\n"),
+    );
+    expect(found()).toEqual([
+      "GET /both",
+      "GET /both/:id",
+      "GET /pets",
+      "GET /users/:id",
+      "POST /orders",
+    ]);
+  });
+
+  it("reads a prefix or path kept in a constant, here or imported, and inside a template", () => {
+    write(
+      "src/paths.ts",
+      'export const API = "/api/v2";\nexport const HEALTH = "/health";\n',
+    );
+    write(
+      "src/app.ts",
+      [
+        'import express from "express";',
+        'import { API, HEALTH } from "./paths.js";',
+        'import { itemsRouter } from "./items.js";',
+        'const ADMIN = "/admin";',
+        "const app = express();",
+        "app.use(API, itemsRouter);",
+        "app.use(`${API}${ADMIN}`, itemsRouter);",
+        "app.use(logger, itemsRouter);",
+        "app.get(HEALTH, (_req, res) => res.send('ok'));",
+        "app.get(`${API}/version`, (_req, res) => res.send('1'));",
+      ].join("\n"),
+    );
+    write(
+      "src/items.ts",
+      [
+        'import { Router } from "express";',
+        "export const itemsRouter = Router();",
+        'itemsRouter.get("/items", list);',
+      ].join("\n"),
+    );
+    expect(found()).toEqual([
+      "GET /api/v2/admin/items",
+      "GET /api/v2/items",
+      "GET /api/v2/version",
+      "GET /health",
+    ]);
+  });
+
+  it("reads chained route() methods and a route given as an object", () => {
+    write(
+      "src/app.ts",
+      [
+        'import express from "express";',
+        "const router = express.Router();",
+        'router.route("/users").get(list).post(validate(schema), create);',
+        'router.route("/users/:id")',
+        "  .get(show)",
+        "  .delete(remove);",
+      ].join("\n"),
+    );
+    write(
+      "src/server.ts",
+      [
+        'import Fastify from "fastify";',
+        "const fastify = Fastify();",
+        'fastify.route({ method: "GET", url: "/ping", handler });',
+        'fastify.route({ url: "/things", method: ["POST", "PUT"], handler });',
+      ].join("\n"),
+    );
+    expect(found()).toEqual([
+      "DELETE /users/:id",
+      "GET /ping",
+      "GET /users",
+      "GET /users/:id",
+      "POST /things",
+      "POST /users",
+      "PUT /things",
+    ]);
+  });
+
+  it("adds the prefix a router was created with (Koa, Hono basePath)", () => {
+    write(
+      "src/koa.ts",
+      [
+        'import Router from "@koa/router";',
+        'const fastify = "hono";',
+        'const router = new Router({ prefix: "/users" });',
+        'router.get("/:id", show);',
+      ].join("\n"),
+    );
+    write(
+      "src/hono.ts",
+      [
+        'import { Hono } from "hono";',
+        'const api = new Hono().basePath("/api");',
+        'api.get("/books", list);',
+      ].join("\n"),
+    );
+    expect(found()).toEqual(["GET /api/books", "GET /users/:id"]);
+  });
+
+  it("reads NestJS controllers, their method decorators and the global prefix", () => {
+    write(
+      "src/main.ts",
+      'import { NestFactory } from "@nestjs/core";\nconst app = await NestFactory.create(AppModule);\napp.setGlobalPrefix("api");\n',
+    );
+    write(
+      "src/users.controller.ts",
+      [
+        'import { Controller, Get, Post, Delete } from "@nestjs/common";',
+        '@Controller("users")',
+        "export class UsersController {",
+        "  @Get()",
+        "  list() {}",
+        '  @Get(":id")',
+        "  show() {}",
+        "  @Post()",
+        "  create() {}",
+        "}",
+        "@Controller({ path: 'admin/users', version: '1' })",
+        "export class AdminController {",
+        '  @Delete("/:id")',
+        "  remove() {}",
+        "}",
+        "@Controller()",
+        "export class RootController {",
+        '  @Get("health")',
+        "  health() {}",
+        "}",
+      ].join("\n"),
+    );
+    expect(found()).toEqual([
+      "DELETE /api/admin/users/:id",
+      "GET /api/health",
+      "GET /api/users",
+      "GET /api/users/:id",
+      "POST /api/users",
     ]);
   });
 

@@ -66,13 +66,15 @@ type Lookup = {
 };
 
 /**
- * The newest archmap release, or null when it can't be told: offline, in CI
- * (which runs the pinned version and nothing else), or with
- * ARCHMAP_NO_UPDATE_CHECK set. The answer is kept for a day.
+ * The newest archmap release, or null when it can't be told: offline, or, for
+ * the check archmap makes on its own, in CI (which runs the pinned version and
+ * nothing else) or with ARCHMAP_NO_UPDATE_CHECK set. The answer is kept for a
+ * day.
  */
 export const latestRelease = (opts: Lookup = {}): string | null => {
   const env = opts.env ?? process.env;
-  if (env.CI || env.ARCHMAP_NO_UPDATE_CHECK) return null;
+  // Someone who runs `upgrade` asked for the answer, wherever they are.
+  if (!opts.fresh && (env.CI || env.ARCHMAP_NO_UPDATE_CHECK)) return null;
   const now = opts.now ?? Date.now();
   const file =
     opts.cacheFile ?? join(dirname(defaultCacheFile(env)), "release.json");

@@ -46,6 +46,10 @@ const EXPORT_DECL =
 const EXPORT_LIST = /\bexport\s*\{([^}]*)\}(?!\s*from\b)/g;
 const EXPORT_DEFAULT =
   /\b(?:export\s+default|module\.exports\s*=)\s*(?!(?:function|class|async|new)\b)([A-Za-z_$][\w$]*)(?![\w$.(])/g;
+// `export default function createRouter(` and the nameless forms, which
+// functionReturns files under "default".
+const EXPORT_DEFAULT_FUNCTION =
+  /\b(?:export\s+default|module\.exports\s*=)\s+(?:async\s+|)(?:function\s*([A-Za-z_$][\w$]*)|function\s*(?=\()|(?=\())/g;
 const SOURCE_EXT = [
   ...[".ts", ".tsx", ".js", ".jsx"],
   ...[".mts", ".cts", ".mjs", ".cjs"],
@@ -118,9 +122,110 @@ const withoutComments = (text: string): string => {
   return out.join("");
 };
 
-// The plain names among a call's arguments, from just after an argument's
-// comma up to the bracket that closes the call.
-const nameArguments = (code: string, from: number): string[] => {
+// A call of a plain name, `createRouter(deps)`: a router built by a function.
+const CALL_OF = /^([A-Za-z_$][\w$]*)\s*\(/;
+
+// The index of the bracket that closes the one at `open`, skipping strings;
+// -1 when it never closes.
+const closeOf = (code: string, open: number): number => {
+  let depth = 0;
+  for (let i = open; i < code.length; i++) {
+    const char = code.charAt(i);
+    if (char === '"' || char === "'" || char === "`") {
+      let j = i + 1;
+      while (j < code.length && code.charAt(j) !== char) {
+        if (code.charAt(j) === "\\") j++;
+        else if (code.charAt(j) === "\n" && char !== "`") break;
+        j++;
+      }
+      i = j;
+    } else if ("([{".includes(char)) depth++;
+    else if (")]}".includes(char)) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+};
+
+// Where a named function starts, up to the `(` of its parameters:
+// `function make(`, `const make = (`, `const make = async (`,
+// `const make: Factory = (`.
+// `export default function (`, `export default async (`, `module.exports = (`
+// and `module.exports = function (` are functions too, named "default" here.
+const FUNCTION_START = [
+  /(?<![\w$.])function\s+([A-Za-z_$][\w$]*)\s*(?=\()/g,
+  /(?<![\w$.])(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;(]*|)=\s*(?:async\s+|)(?:function\s*|)(?=\()/g,
+  /\b(?:export\s+default|module\.exports\s*=)\s+(?:async\s+|)(?:function\s*|)(?=\()/g,
+];
+// After the parameters: an optional return type and arrow, then the body's `{`.
+const BODY_AFTER_PARAMS = /^\s*(?::[^{;=]*|)(?:=>\s*|)\{/;
+const RETURNED = /\breturn\s+([A-Za-z_$][\w$]*)\s*(?=[;\n}])/g;
+
+// For each named function, the plain names it returns: `createRouter` returns
+// `router`. A mount of `createRouter(deps)` is then a mount of that router.
+const functionReturns = (code: string): Map<string, string[]> => {
+  const out = new Map<string, string[]>();
+  for (const start of FUNCTION_START)
+    for (const m of code.matchAll(start)) {
+      const name = m[1] ?? "default";
+      const paramsEnd = closeOf(code, m.index + m[0].length);
+      if (paramsEnd < 0) continue;
+      const head = BODY_AFTER_PARAMS.exec(
+        code.slice(paramsEnd + 1, paramsEnd + 400),
+      );
+      if (!head) continue;
+      const open = paramsEnd + head[0].length;
+      const close = closeOf(code, open);
+      if (close < 0) continue;
+      const names = [...code.slice(open, close).matchAll(RETURNED)].flatMap(
+        (r) => (r[1] ? [r[1]] : []),
+      );
+      if (names.length) out.set(name, [...new Set(names)]);
+    }
+  return out;
+};
+
+// `const usersRouter = createUsersRouter(deps)`: a name for what a call gives.
+const ALIAS =
+  /(?<![\w$.])(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;(]*|)=\s*(?:await\s+|)([A-Za-z_$][\w$]*)\s*\(/g;
+// `const API = "/api/v1"`: a path kept in a constant.
+const PATH_CONSTANT =
+  /(?<![\w$.])(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;(]*|)=\s*(["'`])(\/[^"'`$\n]*)\2/g;
+// `new Router({ prefix: "/users" })` (Koa) and `new Hono().basePath("/api")`:
+// a router that carries its own prefix.
+const OWN_PREFIX = [
+  /(?<![\w$.])(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;(]*|)=\s*new\s+[A-Za-z_$][\w$]*\(\s*\{[^}]*?\bprefix\s*:\s*(["'`])(\/.*?)\2/g,
+  /(?<![\w$.])(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;(]*|)=\s*new\s+[A-Za-z_$][\w$]*\([^)]*\)\s*\.basePath\(\s*(["'`])(\/.*?)\2/g,
+];
+// A mount or route whose path is a constant's name, not a string.
+const MOUNT_BY_NAME =
+  /(?<![\w$])([A-Za-z_$][\w$]*)\.(?:use|route)\(\s*([A-Za-z_$][\w$]*)\s*,/g;
+const ROUTE_BY_NAME =
+  /(?<![\w$])([A-Za-z_$][\w$]*)\.(get|post|put|patch|delete|head|options|all)\(\s*([A-Za-z_$][\w$]*)\s*,/g;
+// The same with a template that starts with a constant: `${API}/users`.
+const MOUNT_BY_TEMPLATE =
+  /(?<![\w$])([A-Za-z_$][\w$]*)\.(?:use|route)\(\s*`(\$\{[^`]*)`\s*,/g;
+const ROUTE_BY_TEMPLATE =
+  /(?<![\w$])([A-Za-z_$][\w$]*)\.(get|post|put|patch|delete|head|options|all)\(\s*`(\$\{[^`]*)`\s*,/g;
+// `router.route("/users").get(list).post(create)` (Express).
+const ROUTE_CHAIN =
+  /(?<![\w$])([A-Za-z_$][\w$]*)\.route\(\s*(["'`])(\/.*?)\2\s*\)/g;
+const CHAINED = /^\s*\.(get|post|put|patch|delete|head|options|all)\s*(?=\()/;
+// `fastify.route({ method: "GET", url: "/users" })`, method first or url first.
+const ROUTE_OBJECT =
+  /(?<![\w$])([A-Za-z_$][\w$]*)\.route\(\s*(?=\{)/g;
+const OBJECT_URL = /\b(?:url|path)\s*:\s*(["'`])(\/.*?)\1/;
+const OBJECT_METHOD = /\bmethod\s*:\s*(\[[^\]]*\]|["'`][A-Za-z]+["'`])/;
+const INLINE_REQUIRE = /^require\(\s*["']([^"']+)["']\s*\)/;
+
+// `from`: the argument was `require("./x")`, not a name.
+type Argument = { name: string; call: boolean; from?: string };
+
+// The plain names among a call's arguments, and the names of functions called
+// there, from just after an argument's comma up to the bracket that closes the
+// call.
+const nameArguments = (code: string, from: number): Argument[] => {
   const names: string[] = [];
   let depth = 0;
   let current = "";
@@ -139,12 +244,40 @@ const nameArguments = (code: string, from: number): string[] => {
       current = "";
     } else current += char;
   }
-  return names.filter((n) => NAME.test(n));
+  const read = (n: string): Argument[] => {
+    if (NAME.test(n)) return [{ name: n, call: false }];
+    // `[usersRouter, ordersRouter]` mounts each.
+    if (n.startsWith("[") && n.endsWith("]"))
+      return n
+        .slice(1, -1)
+        .split(",")
+        .flatMap((x) => read(x.trim()));
+    const required = INLINE_REQUIRE.exec(n);
+    if (required)
+      return [
+        {
+          name: `require:${required[1] ?? ""}`,
+          from: required[1] ?? "",
+          // `require("./x")(deps)` calls what the module exports.
+          call: n.slice(required[0].length).trim().startsWith("("),
+        },
+      ];
+    const called = CALL_OF.exec(n)?.[1];
+    return called && n.endsWith(")") ? [{ name: called, call: true }] : [];
+  };
+  return names.flatMap(read);
 };
 
 type Route = { owner: string; method: string; path: string };
 // `whole`: the target is a plugin whose module's routes all go under prefix.
-type Mount = { owner: string; prefix: string; target: string; whole?: boolean };
+// `call`: the target is a function, and what is mounted is the router it returns.
+type Mount = {
+  owner: string;
+  prefix: string;
+  target: string;
+  whole?: boolean;
+  call?: boolean;
+};
 type Module = {
   routes: Route[];
   mounts: Mount[];
@@ -156,6 +289,25 @@ type Module = {
   reexports: Map<string, { from: string; name: string }>;
   // `export * from` modules.
   reexportAll: string[];
+  // Function name -> the local names it returns.
+  returns: Map<string, string[]>;
+  // Local name -> the function whose call it holds.
+  aliases: Map<string, string>;
+  // Local name -> the path it holds.
+  constants: Map<string, string>;
+  // Router name -> the prefix it was created with.
+  ownPrefix: Map<string, string>;
+  // Routes and mounts whose path is a name, to settle once every module is read.
+  // `template`: the path is a template's text, not one name.
+  named: {
+    owner: string;
+    method?: string;
+    path: string;
+    targets: Argument[];
+    template?: boolean;
+  }[];
+  // Makes a mount in this module, recording where an inline require points.
+  toMount: (owner: string, prefix: string, target: Argument) => Mount;
 };
 
 const NAME = /^[A-Za-z_$][\w$]*$/;
@@ -177,13 +329,94 @@ const readModule = (text: string, framework: boolean): Module => {
     method: (m[2] ?? "").toUpperCase(),
     path: m[4] ?? "",
   }));
+  const imports: Module["imports"] = new Map();
+  const toMount = (owner: string, prefix: string, target: Argument): Mount => {
+    if (target.from !== undefined)
+      imports.set(target.name, { from: target.from, name: "default" });
+    return {
+      owner,
+      prefix,
+      target: target.name,
+      ...(target.call ? { call: true } : {}),
+    };
+  };
   const mounts: Mount[] = [...code.matchAll(MOUNT)].flatMap((m) =>
-    nameArguments(code, m.index + m[0].length).map((target) => ({
-      owner: m[1] ?? "",
-      prefix: m[3] ?? "",
-      target,
-    })),
+    nameArguments(code, m.index + m[0].length).map((target) =>
+      toMount(m[1] ?? "", m[3] ?? "", target),
+    ),
   );
+  // `x.route("/users").get(a).post(b)`: one route per chained method.
+  for (const m of code.matchAll(ROUTE_CHAIN)) {
+    let at = m.index + m[0].length;
+    for (;;) {
+      const next = CHAINED.exec(code.slice(at, at + 200));
+      if (!next) break;
+      const end = closeOf(code, at + next[0].length);
+      if (end < 0) break;
+      routes.push({
+        owner: m[1] ?? "",
+        method: (next[1] ?? "").toUpperCase(),
+        path: m[3] ?? "",
+      });
+      at = end + 1;
+    }
+  }
+  if (framework)
+    for (const m of code.matchAll(ROUTE_OBJECT)) {
+      const open = m.index + m[0].length;
+      const close = closeOf(code, open);
+      if (close < 0) continue;
+      const body = code.slice(open, close);
+      const url = OBJECT_URL.exec(body)?.[2];
+      const methods = OBJECT_METHOD.exec(body)?.[1]?.match(/[A-Za-z]+/g);
+      if (!url || !methods) continue;
+      for (const method of methods)
+        routes.push({
+          owner: m[1] ?? "",
+          method: method.toUpperCase(),
+          path: url,
+        });
+    }
+  const named: Module["named"] = [];
+  for (const m of code.matchAll(MOUNT_BY_NAME))
+    named.push({
+      owner: m[1] ?? "",
+      path: m[2] ?? "",
+      targets: nameArguments(code, m.index + m[0].length),
+    });
+  if (framework)
+    for (const m of code.matchAll(ROUTE_BY_NAME))
+      named.push({
+        owner: m[1] ?? "",
+        method: (m[2] ?? "").toUpperCase(),
+        path: m[3] ?? "",
+        targets: [],
+      });
+  for (const m of code.matchAll(MOUNT_BY_TEMPLATE))
+    named.push({
+      owner: m[1] ?? "",
+      path: m[2] ?? "",
+      targets: nameArguments(code, m.index + m[0].length),
+      template: true,
+    });
+  if (framework)
+    for (const m of code.matchAll(ROUTE_BY_TEMPLATE))
+      named.push({
+        owner: m[1] ?? "",
+        method: (m[2] ?? "").toUpperCase(),
+        path: m[3] ?? "",
+        targets: [],
+        template: true,
+      });
+  const aliases = new Map<string, string>();
+  for (const m of code.matchAll(ALIAS)) aliases.set(m[1] ?? "", m[2] ?? "");
+  const constants = new Map<string, string>();
+  for (const m of code.matchAll(PATH_CONSTANT))
+    constants.set(m[1] ?? "", m[3] ?? "");
+  const ownPrefix = new Map<string, string>();
+  for (const pattern of OWN_PREFIX)
+    for (const m of code.matchAll(pattern))
+      ownPrefix.set(m[1] ?? "", m[3] ?? "");
   for (const m of code.matchAll(REGISTER))
     mounts.push({
       owner: m[1] ?? "",
@@ -191,7 +424,6 @@ const readModule = (text: string, framework: boolean): Module => {
       target: m[2] ?? "",
       whole: true,
     });
-  const imports: Module["imports"] = new Map();
   for (const m of code.matchAll(IMPORT)) {
     const clause = (m[1] ?? "").replace(/^type\s+/, "");
     const from = m[2] ?? "";
@@ -221,12 +453,27 @@ const readModule = (text: string, framework: boolean): Module => {
       exports.set(name, local);
   for (const m of code.matchAll(EXPORT_DEFAULT))
     exports.set("default", m[1] ?? "");
+  for (const m of code.matchAll(EXPORT_DEFAULT_FUNCTION))
+    exports.set("default", m[1] ?? "default");
   const reexports: Module["reexports"] = new Map();
   for (const m of code.matchAll(REEXPORT_LIST))
     for (const [name, exported] of namedItems(m[1] ?? "", /\s+as\s+/))
       reexports.set(exported, { from: m[2] ?? "", name });
   const reexportAll = [...code.matchAll(REEXPORT_ALL)].map((m) => m[1] ?? "");
-  return { routes, mounts, imports, exports, reexports, reexportAll };
+  return {
+    routes,
+    mounts,
+    imports,
+    exports,
+    reexports,
+    reexportAll,
+    returns: functionReturns(code),
+    aliases,
+    constants,
+    ownPrefix,
+    named,
+    toMount,
+  };
 };
 
 // The repo file a relative import names, trying the usual source extensions
@@ -309,6 +556,36 @@ const localDefinition = (
   );
 };
 
+// The path a name holds: a constant in this module, or one it imports.
+const constantOf = (
+  modules: Map<string, Module>,
+  files: Set<string>,
+  file: string,
+  name: string,
+): string | undefined => {
+  const mod = modules.get(file);
+  const own = mod?.constants.get(name);
+  if (own !== undefined) return own;
+  const imported = mod?.imports.get(name);
+  const target = imported && resolveImport(file, imported.from, files);
+  if (!imported || !target) return undefined;
+  const there = modules.get(target);
+  return there?.constants.get(there.exports.get(imported.name) ?? "");
+};
+
+// `${API}/users` with the constants it names filled in; a name that isn't a
+// known path is left as written.
+const expand = (
+  modules: Map<string, Module>,
+  files: Set<string>,
+  file: string,
+  path: string,
+): string =>
+  path.replace(
+    /\$\{\s*([A-Za-z_$][\w$]*)\s*\}/g,
+    (whole, name: string) => constantOf(modules, files, file, name) ?? whole,
+  );
+
 // Full paths: each router's routes get the prefixes of every chain of mounts
 // that reaches it. A router no resolvable mount reaches keeps its own paths.
 // A Fastify plugin mounts its whole module: `file#*` stands for every router
@@ -317,33 +594,86 @@ const mountedRoutes = (
   modules: Map<string, Module>,
   files: Set<string>,
 ): Fact<{ method: string; path: string }>[] => {
+  // Paths given by a constant's name become routes and mounts like any other;
+  // a name that holds no path (middleware, say) is dropped.
+  for (const [file, mod] of modules) {
+    for (const n of mod.named) {
+      const path = n.template
+        ? expand(modules, files, file, n.path)
+        : constantOf(modules, files, file, n.path);
+      // A template that still doesn't begin with a path names no constant.
+      if (path === undefined || !path.startsWith("/")) continue;
+      if (n.method) mod.routes.push({ owner: n.owner, method: n.method, path });
+      else
+        for (const target of n.targets)
+          mod.mounts.push(mod.toMount(n.owner, path, target));
+    }
+    for (const route of mod.routes)
+      route.path = expand(modules, files, file, route.path);
+    for (const mount of mod.mounts)
+      mount.prefix = expand(modules, files, file, mount.prefix);
+  }
+  // The routers a mount's target stands for: the name itself, or, for a
+  // function's call or a name holding one, the routers the function returns.
+  const routersOf = (
+    file: string,
+    target: string,
+    call: boolean,
+    seen: Set<string>,
+  ): string[] => {
+    const found = localDefinition(modules, files, file, target);
+    if (!found || seen.has(`${found} ${call}`)) return [];
+    seen.add(`${found} ${call}`);
+    const at = found.lastIndexOf("#");
+    const home = found.slice(0, at);
+    const name = found.slice(at + 1);
+    const mod = modules.get(home);
+    if (call)
+      return (mod?.returns.get(name) ?? []).flatMap((returned) =>
+        routersOf(home, returned, false, seen),
+      );
+    const alias = mod?.aliases.get(name);
+    const via = alias ? routersOf(home, alias, true, seen) : [];
+    return via.length ? via : [found];
+  };
   const parents = new Map<string, { parent: string; prefix: string }[]>();
   for (const [file, mod] of modules)
     for (const mount of mod.mounts) {
-      const found = localDefinition(modules, files, file, mount.target);
-      if (!found) continue;
-      // A plugin defined in the same file can't be told apart from the app.
-      if (mount.whole && found.startsWith(`${file}#`)) continue;
-      const child = mount.whole
-        ? `${found.slice(0, found.lastIndexOf("#"))}#*`
-        : found;
-      const list = parents.get(child) ?? [];
-      list.push({ parent: `${file}#${mount.owner}`, prefix: mount.prefix });
-      parents.set(child, list);
+      let children: string[];
+      if (mount.whole) {
+        const found = localDefinition(modules, files, file, mount.target);
+        // A plugin defined in the same file can't be told apart from the app.
+        if (!found || found.startsWith(`${file}#`)) continue;
+        children = [`${found.slice(0, found.lastIndexOf("#"))}#*`];
+      } else
+        children = routersOf(file, mount.target, mount.call ?? false, new Set());
+      for (const child of children) {
+        const list = parents.get(child) ?? [];
+        list.push({ parent: `${file}#${mount.owner}`, prefix: mount.prefix });
+        parents.set(child, list);
+      }
     }
   const above = (key: string) => {
     const own = parents.get(key);
     if (own?.length) return own;
     return parents.get(`${key.slice(0, key.lastIndexOf("#"))}#*`) ?? [];
   };
+  // The prefix a router was created with, after whatever it is mounted under.
+  const created = (key: string): string | undefined => {
+    const at = key.lastIndexOf("#");
+    return modules.get(key.slice(0, at))?.ownPrefix.get(key.slice(at + 1));
+  };
   const prefixes = (key: string, seen: Set<string>): string[] => {
     const up = above(key).filter((p) => !seen.has(p.parent));
-    if (!up.length) return [""];
-    return up.flatMap((p) =>
-      prefixes(p.parent, new Set([...seen, key])).map((x) =>
-        joinPath(x, p.prefix),
-      ),
-    );
+    const mounted = up.length
+      ? up.flatMap((p) =>
+          prefixes(p.parent, new Set([...seen, key])).map((x) =>
+            joinPath(x, p.prefix),
+          ),
+        )
+      : [""];
+    const own = created(key);
+    return own ? mounted.map((m) => joinPath(m, own)) : mounted;
   };
   const out = new Map<string, Fact<{ method: string; path: string }>>();
   for (const [file, mod] of modules)
@@ -359,10 +689,48 @@ const mountedRoutes = (
   return [...out.values()];
 };
 
+// NestJS: `@Controller("users")` on a class, `@Get(":id")` on its methods, and
+// one `app.setGlobalPrefix("api")` for the whole app.
+const NEST_CONTROLLER = /@Controller\s*(?=\()/g;
+const NEST_METHOD =
+  /@(Get|Post|Put|Patch|Delete|All|Head|Options)\(\s*(?:(["'`])(.*?)\2\s*|)\)/g;
+const NEST_GLOBAL = /\.setGlobalPrefix\(\s*(["'`])(.*?)\1/;
+const QUOTED = /(["'`])(.*?)\1/g;
+const nestJoin = (...parts: string[]): string =>
+  `/${parts
+    .map((p) => p.replace(/^\/+|\/+$/g, ""))
+    .filter(Boolean)
+    .join("/")}`;
+
+const nestRoutes = (code: string): { method: string; path: string }[] => {
+  const out: { method: string; path: string }[] = [];
+  const starts = [...code.matchAll(NEST_CONTROLLER)];
+  starts.forEach((m, i) => {
+    const open = m.index + m[0].length;
+    const close = closeOf(code, open);
+    if (close < 0) return;
+    // "users", { path: "users" } or ["users", "people"]; none is the root.
+    const arg = code.slice(open + 1, close);
+    const inPath = /\bpath\s*:\s*(\[[^\]]*\]|["'`][^"'`]*["'`])/.exec(arg)?.[1];
+    const bases = [...(arg.trim().startsWith("{") ? (inPath ?? "") : arg).matchAll(QUOTED)].map(
+      (q) => q[2] ?? "",
+    );
+    const body = code.slice(close, starts.at(i + 1)?.index ?? code.length);
+    for (const method of body.matchAll(NEST_METHOD))
+      for (const base of bases.length ? bases : [""])
+        out.push({
+          method: (method[1] ?? "").toUpperCase(),
+          path: nestJoin(base, method[3] ?? ""),
+        });
+  });
+  return out;
+};
+
 export const routesReader: Reader = (root, files, cache) => {
   const routes: Scan["routes"] = [];
   const routeFiles: Scan["routeFiles"] = [];
   const modules = new Map<string, Module>();
+  const nest: { global?: string; routes: Scan["routes"] } = { routes: [] };
   const unreadable = readEach(
     root,
     files,
@@ -374,6 +742,11 @@ export const routesReader: Reader = (root, files, cache) => {
         }
         return;
       }
+      if (text.includes("@nestjs/")) {
+        const code = withoutComments(text);
+        nest.global ??= NEST_GLOBAL.exec(code)?.[2];
+        for (const r of nestRoutes(code)) nest.routes.push({ file, ...r });
+      }
       const mod = readModule(text, usesFramework(text));
       modules.set(file, mod);
       if (!mod.routes.length && !mod.mounts.length && IN_ROUTES.test(file))
@@ -382,6 +755,8 @@ export const routesReader: Reader = (root, files, cache) => {
     cache,
   );
   routes.push(...mountedRoutes(modules, new Set(files)));
+  for (const r of nest.routes)
+    routes.push({ ...r, path: nestJoin(nest.global ?? "", r.path) });
   const pageFolders = new Set(
     files
       .filter((f) => IN_ROUTES.test(f) && /\.[jt]sx$/.test(f))
